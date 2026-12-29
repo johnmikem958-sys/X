@@ -22,6 +22,7 @@ button{background:var(--me);color:#fff}
 .num{font-size:30px;font-weight:800;letter-spacing:2px;user-select:all}
 .m{align-self:flex-start;max-width:80%;background:var(--card);border-radius:16px;padding:8px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
 .me{align-self:flex-end;background:var(--me);color:#fff}
+.m img{display:block;max-width:100%;border-radius:10px}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -29,7 +30,7 @@ button{background:var(--me);color:#fff}
 <main>
 <header><h1>X</h1><span id="status">Connecting…</span><button id="back" hidden>Back</button></header>
 <div id="list"></div>
-<form id="f" hidden><input id="text" autocomplete="off"><button>Send</button></form>
+<form id="f" hidden><button type="button" id="photo" aria-label="Send photo" hidden>📷</button><input type="file" id="file" accept="image/*" hidden><input id="text" autocomplete="off"><button>Send</button></form>
 </main>
 <script type="module">
 import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
@@ -55,13 +56,18 @@ async function profile(id){return names[id]||(names[id]=(await getDoc(doc(db,'pr
 
 function render(){
   const L=$('list');L.textContent='';
-  $('f').hidden=false;$('back').hidden=!peer;
+  $('f').hidden=false;$('back').hidden=!peer;$('photo').hidden=!peer;
   $('text').placeholder=!me?'Choose a nickname':peer?'Message':'Friend’s X number';
   $('text').maxLength=!me?30:peer?1000:14;
   $('f').lastElementChild.textContent=!me?'Register':peer?'Send':'Start chat';
   if(!me){L.append(el('p','Register to get your X number.'));return}
   if(!peer){
     L.append(el('div','Your X number'),el('div',me.number,'num'));
+    if('Notification' in window&&Notification.permission==='default'){
+      const n=el('button','🔔 Turn on notifications');
+      n.onclick=async()=>{await Notification.requestPermission();render()};
+      L.append(n);
+    }
     for(const c of chats){
       const b=el('button',c.name+' ('+c.number+'): '+c.last.slice(0,40),'chat');
       b.onclick=()=>openChat(c);
@@ -70,7 +76,13 @@ function render(){
     return;
   }
   L.append(el('b',peer.name+' ('+peer.number+')'));
-  for(const m of messages)L.append(el('div',m.text,'m'+(m.from===uid?' me':'')));
+  for(const m of messages){
+    const d=el('div',m.text,'m'+(m.from===uid?' me':''));
+    if(typeof m.img==='string'&&m.img.startsWith('data:image/')){
+      const i=new Image();i.alt='Photo';i.onload=()=>L.scrollTop=L.scrollHeight;i.src=m.img;d.append(i);
+    }
+    L.append(d);
+  }
   L.scrollTop=L.scrollHeight;
 }
 function openChat(p){
@@ -89,8 +101,43 @@ async function register(name){
   await b.commit();
   me={number,name};watchChats();
 }
+async function notify(other,body){
+  if(!('Notification' in window)||Notification.permission!=='granted')return;
+  if(!document.hidden&&peer&&peer.uid===other)return;
+  const p=await profile(other),reg=await navigator.serviceWorker.ready;
+  reg.showNotification('X: '+p.name,{body,tag:other,renotify:true});
+}
+function send(text,img){
+  const id=chatId(peer.uid),b=writeBatch(db);
+  b.set(doc(db,'chats',id),{members:id.split('_'),last:img?'📷 Photo':text,by:uid,at:serverTimestamp()});
+  b.set(doc(collection(db,'chats',id,'messages')),{from:uid,text,...(img&&{img}),at:serverTimestamp()});
+  b.commit().catch(()=>status(img?'Photo not sent':'Message not sent'));
+}
+$('photo').onclick=()=>$('file').click();
+$('file').onchange=async()=>{
+  const f=$('file').files[0];$('file').value='';
+  if(!f||!peer)return;
+  const to=peer;status('Sending photo…');
+  try{
+    const pic=new Image();pic.src=URL.createObjectURL(f);await pic.decode();
+    const k=Math.min(1,900/Math.max(pic.width,pic.height)),c=document.createElement('canvas');
+    c.width=Math.round(pic.width*k);c.height=Math.round(pic.height*k);
+    c.getContext('2d').drawImage(pic,0,0,c.width,c.height);
+    URL.revokeObjectURL(pic.src);
+    let q=.75,data=c.toDataURL('image/jpeg',q);
+    while(data.length>390000&&q>.2)data=c.toDataURL('image/jpeg',q-=.1);
+    if(peer!==to){status('Photo not sent');return}
+    send('',data);status('');
+  }catch(e){status('Couldn’t open that photo')}
+};
+let first=true;
 function watchChats(){
   onSnapshot(query(collection(db,'chats'),where('members','array-contains',uid)),async s=>{
+    if(!first&&!s.metadata.hasPendingWrites)for(const ch of s.docChanges()){
+      const c=ch.doc.data();
+      if(ch.type!=='removed'&&c.by&&c.by!==uid)notify(c.members.find(m=>m!==uid),c.last).catch(()=>{});
+    }
+    first=false;
     const list=await Promise.all(s.docs.map(async d=>{
       const c=d.data(),other=c.members.find(m=>m!==uid);
       return {...await profile(other),uid:other,last:c.last,at:c.at?c.at.toMillis():Date.now()};
@@ -113,16 +160,14 @@ $('f').onsubmit=async e=>{
       const other=found.data().uid;
       openChat({...await profile(other),uid:other});
     }else{
-      const id=chatId(peer.uid),b=writeBatch(db);
-      b.set(doc(db,'chats',id),{members:id.split('_'),last:v,at:serverTimestamp()});
-      b.set(doc(collection(db,'chats',id,'messages')),{from:uid,text:v,at:serverTimestamp()});
-      b.commit().catch(()=>status('Message not sent'));
+      send(v);
     }
     $('text').value='';render();
-  }catch(err){status('Failed. Try again.')}
+  }catch(err){status('Failed: '+(err.code||err.message))}
   busy=false;
 };
 
+navigator.serviceWorker&&navigator.serviceWorker.register('sw.js').catch(()=>{});
 try{
   const app=initializeApp(firebaseConfig);
   db=getFirestore(app);
@@ -130,7 +175,7 @@ try{
   const mine=await getDoc(doc(db,'profiles',uid));
   if(mine.exists()){me=mine.data();watchChats()}
   status('');render();
-}catch(err){status('Setup not finished: check Firebase')}
+}catch(err){status('Setup problem: '+(err.code||err.message))}
 </script>
 </body>
 </html>
