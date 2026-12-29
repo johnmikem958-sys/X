@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>X Messenger</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#4b32e0">
 <style>
 :root{--bg:#eef0fb;--card:#fff;--ink:#17153b;--me:#4b32e0;color-scheme:light}
 @media(prefers-color-scheme:dark){:root{--bg:#12102a;--card:#201d42;--ink:#efeeff;--me:#7560ff;color-scheme:dark}}
@@ -63,6 +66,15 @@ function render(){
   if(!me){L.append(el('p','Register to get your X number.'));return}
   if(!peer){
     L.append(el('div','Your X number'),el('div',me.number,'num'));
+    const inv=el('button','➕ Invite friend');
+    inv.onclick=async()=>{
+      const msg='Chat with me on X. Open '+location.origin+location.pathname+' , register, then add my X number: '+me.number;
+      try{
+        if(navigator.share)await navigator.share({text:msg});
+        else{await navigator.clipboard.writeText(msg);status('Invite copied')}
+      }catch(e){if(e.name!=='AbortError')status('Couldn’t share. Copy your number instead.')}
+    };
+    L.append(inv);
     if('Notification' in window&&Notification.permission==='default'){
       const n=el('button','🔔 Turn on notifications');
       n.onclick=async()=>{await Notification.requestPermission();render()};
