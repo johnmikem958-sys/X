@@ -34,10 +34,16 @@ button{background:var(--me);color:#fff}
 <header><h1>X</h1><span id="status">Connecting…</span><button id="back" hidden>Back</button></header>
 <div id="list"></div>
 <form id="f" hidden><button type="button" id="photo" aria-label="Send photo" hidden>📷</button><input type="file" id="file" accept="image/*" hidden><input id="text" autocomplete="off"><button>Send</button></form>
+<form id="rec" hidden style="flex-direction:column;align-items:stretch">
+<b id="recTitle"></b>
+<input id="recNum" inputmode="numeric" placeholder="Your X number" style="flex:none">
+<input id="recPw" type="password" placeholder="Password (8 or more characters)" style="flex:none">
+<button id="recGo">Save</button><button type="button" id="recCancel" class="chat">Cancel</button>
+</form>
 </main>
 <script type="module">
 import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
-import {getAuth,signInAnonymously} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import {getAuth,signInAnonymously,signInWithEmailAndPassword,EmailAuthProvider,linkWithCredential} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import {getFirestore,doc,getDoc,collection,query,where,orderBy,limitToLast,onSnapshot,writeBatch,serverTimestamp} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
 const firebaseConfig = {
@@ -52,18 +58,23 @@ const firebaseConfig = {
 const $=id=>document.getElementById(id);
 const status=t=>$('status').textContent=t;
 const el=(tag,text,cls)=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e};
-let db,uid,me,peer,chats=[],messages=[],stop,busy=false;
+let auth,logging=false,db,uid,me,peer,chats=[],messages=[],stop,busy=false;
 const names={};
 const chatId=other=>[uid,other].sort().join('_');
 async function profile(id){return names[id]||(names[id]=(await getDoc(doc(db,'profiles',id))).data())}
 
 function render(){
+  if(!$('rec').hidden)return;
   const L=$('list');L.textContent='';
   $('f').hidden=false;$('back').hidden=!peer;$('photo').hidden=!peer;
   $('text').placeholder=!me?'Choose a nickname':peer?'Message':'Friend’s X number';
   $('text').maxLength=!me?30:peer?1000:14;
   $('f').lastElementChild.textContent=!me?'Register':peer?'Send':'Start chat';
-  if(!me){L.append(el('p','Register to get your X number.'));return}
+  if(!me){
+    L.append(el('p','Register to get your X number.'));
+    const old=el('button','I already have an X number','chat');
+    old.onclick=()=>recovery(true);L.append(old);return;
+  }
   if(!peer){
     L.append(el('div','Your X number'),el('div',me.number,'num'));
     const inv=el('button','➕ Invite friend');
@@ -75,6 +86,10 @@ function render(){
       }catch(e){if(e.name!=='AbortError')status('Couldn’t share. Copy your number instead.')}
     };
     L.append(inv);
+    if(auth.currentUser.isAnonymous){
+      const k=el('button','🔐 Set recovery password');
+      k.onclick=()=>recovery(false);L.append(k);
+    }else L.append(el('p','✅ Recovery password is set'));
     if('Notification' in window&&Notification.permission==='default'){
       const n=el('button','🔔 Turn on notifications');
       n.onclick=async()=>{await Notification.requestPermission();render()};
@@ -97,6 +112,31 @@ function render(){
   }
   L.scrollTop=L.scrollHeight;
 }
+const mail=n=>n+'@xmessenger-f43e6.firebaseapp.com';
+function recovery(login){
+  logging=login;status('');
+  $('recTitle').textContent=login?'Get your number back':'Set a password for '+me.number+'. Write it down: it can’t be reset.';
+  $('recNum').hidden=!login;$('recPw').value='';
+  $('list').hidden=$('f').hidden=true;$('rec').hidden=false;$('rec').style.display='';
+  $('rec').style.display='flex';
+}
+function closeRec(){$('rec').style.display='';$('rec').hidden=true;$('list').hidden=false;render()}
+$('recCancel').onclick=closeRec;
+$('rec').onsubmit=async e=>{
+  e.preventDefault();
+  const pw=$('recPw').value,n=logging?$('recNum').value.replace(/\D/g,''):me.number;
+  if(n.length!==10){status('Enter your 10-digit number');return}
+  if(pw.length<8){status('Use 8 or more characters');return}
+  $('recGo').disabled=true;
+  try{
+    if(logging){await signInWithEmailAndPassword(auth,mail(n),pw);location.reload();return}
+    await linkWithCredential(auth.currentUser,EmailAuthProvider.credential(mail(n),pw));
+    closeRec();status('Password saved');
+  }catch(err){
+    status(err.code==='auth/invalid-credential'?'Wrong number or password':'Failed: '+(err.code||err.message));
+  }
+  $('recGo').disabled=false;
+};
 function openChat(p){
   peer=p;messages=[];stop&&stop();
   stop=onSnapshot(query(collection(db,'chats',chatId(p.uid),'messages'),orderBy('at'),limitToLast(200)),
@@ -183,7 +223,9 @@ navigator.serviceWorker&&navigator.serviceWorker.register('sw.js').catch(()=>{})
 try{
   const app=initializeApp(firebaseConfig);
   db=getFirestore(app);
-  uid=(await signInAnonymously(getAuth(app))).user.uid;
+  auth=getAuth(app);
+  await auth.authStateReady();
+  uid=(auth.currentUser||(await signInAnonymously(auth)).user).uid;
   const mine=await getDoc(doc(db,'profiles',uid));
   if(mine.exists()){me=mine.data();watchChats()}
   status('');render();
