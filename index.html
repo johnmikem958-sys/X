@@ -27,13 +27,34 @@ button{background:var(--me);color:#fff}
 .me{align-self:flex-end;background:var(--me);color:#fff}
 .m img{display:block;max-width:100%;border-radius:10px}
 [hidden]{display:none!important}
+:root{--bg:#000;--card:#161618;--ink:#f5f5f5;--me:#c6f432;--dim:#8d8d93;color-scheme:dark}
+h1{font-size:30px;color:var(--ink)}
+button{background:var(--me);color:#000;font-weight:600}
+.me{background:var(--me);color:#000}
+.chat,.row{background:var(--card);color:var(--ink);text-align:left;font-weight:400}
+.chat{display:flex;gap:12px;align-items:center;border-radius:18px;flex:none}
+.av{flex:none;width:48px;height:48px;border-radius:16px;background:var(--me);color:#000;display:grid;place-items:center;font-size:22px;font-weight:800}
+.chat span:nth-child(2){flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.chat small{color:var(--dim)}
+.card{background:var(--card);border-radius:22px;padding:18px;display:flex;flex-direction:column;gap:10px;flex:none}
+.btns{display:flex;gap:10px}
+.row{flex:none;border-radius:16px;padding:15px 16px}
+#search{flex:none;margin:6px 12px}
+#fab{align-self:flex-end;margin:0 16px 8px;width:58px;height:58px;border-radius:20px;font-size:30px;padding:0;flex:none}
+#nav{display:flex;gap:8px;padding:8px 12px calc(8px + env(safe-area-inset-bottom,0px))}
+#nav button{flex:1;background:none;color:var(--dim)}
+#nav button.on{background:var(--card);color:var(--me)}
+[hidden]{display:none!important}
 </style>
 </head>
 <body>
 <main>
-<header><h1>X</h1><span id="status">Connecting…</span><button id="back" hidden>Back</button></header>
+<header><h1 id="title">X</h1><span id="status">Connecting…</span><button id="back" hidden>Back</button></header>
 <div id="list"></div>
+<button id="fab" aria-label="New chat" hidden>+</button>
+<input id="search" placeholder="🔍 Search chats" hidden style="flex:none">
 <form id="f" hidden><button type="button" id="photo" aria-label="Send photo" hidden>📷</button><input type="file" id="file" accept="image/*" hidden><input id="text" autocomplete="off"><button>Send</button></form>
+<nav id="nav" hidden><button data-tab="chats">💬 Chats</button><button data-tab="settings">⚙️ Settings</button></nav>
 <form id="rec" hidden style="flex-direction:column;align-items:stretch">
 <b id="recTitle"></b>
 <input id="recNum" inputmode="numeric" placeholder="Your X number" style="flex:none">
@@ -63,43 +84,64 @@ const names={};
 const chatId=other=>[uid,other].sort().join('_');
 async function profile(id){return names[id]||(names[id]=(await getDoc(doc(db,'profiles',id))).data())}
 
+let tab='chats',adding=false;
+function btn(text,cls,fn){const b=el('button',text,cls);b.type='button';b.onclick=fn;return b}
+const invite=async()=>{
+  const msg='Chat with me on X. Open '+location.origin+location.pathname+' , register, then add my X number: '+me.number;
+  try{
+    if(navigator.share)await navigator.share({text:msg});
+    else{await navigator.clipboard.writeText(msg);status('Invite copied')}
+  }catch(e){if(e.name!=='AbortError')status('Couldn’t share')}
+};
+const copy=()=>navigator.clipboard.writeText(me.number).then(()=>status('Number copied'),()=>status('Couldn’t copy'));
+function numberCard(){
+  const c=el('div','','card'),r=el('div','','btns');
+  r.append(btn('Copy','',copy),btn('Share','',invite));
+  c.append(el('span','Your X number'),el('div',me.number,'num'),r);
+  return c;
+}
+function chatRows(){
+  const q=$('search').value.trim().toLowerCase();
+  return chats.filter(c=>(c.name+c.number).toLowerCase().includes(q)).map(c=>{
+    const b=btn('','chat',()=>openChat(c)),mid=el('span','');
+    mid.append(el('b',c.name),el('br',''),el('small',c.last));
+    const d=new Date(c.at),today=d.toDateString()===new Date().toDateString();
+    b.append(el('span',(c.name[0]||'?').toUpperCase(),'av'),mid,el('small',today?d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):d.toLocaleDateString([], {day:'numeric',month:'short'})));
+    return b;
+  });
+}
 function render(){
   if(!$('rec').hidden)return;
-  const L=$('list');L.textContent='';
-  $('f').hidden=false;$('back').hidden=!peer;$('photo').hidden=!peer;
+  const L=$('list'),home=me&&!peer&&!adding;L.textContent='';
+  $('title').textContent=!me||peer?'X':adding?'New chat':tab==='chats'?'Chats':'Settings';
+  $('nav').hidden=!home;
+  $('search').hidden=$('fab').hidden=!(home&&tab==='chats');
+  for(const n of $('nav').children)n.className=n.dataset.tab===tab?'on':'';
+  $('f').hidden=!!home;$('back').hidden=!(peer||adding);$('photo').hidden=!peer;
   $('text').placeholder=!me?'Choose a nickname':peer?'Message':'Friend’s X number';
   $('text').maxLength=!me?30:peer?1000:14;
+  $('text').inputMode=adding&&!peer?'numeric':'text';
   $('f').lastElementChild.textContent=!me?'Register':peer?'Send':'Start chat';
   if(!me){
-    L.append(el('p','Register to get your X number.'));
-    const old=el('button','I already have an X number','chat');
-    old.onclick=()=>recovery(true);L.append(old);return;
+    L.append(el('p','Register to get your X number.'),btn('I already have an X number','chat',()=>recovery(true)));return;
   }
+  if(adding&&!peer){L.append(el('p','Enter your friend’s 10-digit X number.'));return}
   if(!peer){
-    L.append(el('div','Your X number'),el('div',me.number,'num'));
-    const inv=el('button','➕ Invite friend');
-    inv.onclick=async()=>{
-      const msg='Chat with me on X. Open '+location.origin+location.pathname+' , register, then add my X number: '+me.number;
-      try{
-        if(navigator.share)await navigator.share({text:msg});
-        else{await navigator.clipboard.writeText(msg);status('Invite copied')}
-      }catch(e){if(e.name!=='AbortError')status('Couldn’t share. Copy your number instead.')}
-    };
-    L.append(inv);
-    if(auth.currentUser.isAnonymous){
-      const k=el('button','🔐 Set recovery password');
-      k.onclick=()=>recovery(false);L.append(k);
-    }else L.append(el('p','✅ Recovery password is set'));
-    if('Notification' in window&&Notification.permission==='default'){
-      const n=el('button','🔔 Turn on notifications');
-      n.onclick=async()=>{await Notification.requestPermission();render()};
-      L.append(n);
+    if(tab==='chats'){
+      L.append(...chatRows());
+      if(!chats.length)L.append(numberCard(),el('p','Share your number, or tap + to start a chat.'));
+      return;
     }
-    for(const c of chats){
-      const b=el('button',c.name+' ('+c.number+'): '+c.last.slice(0,40),'chat');
-      b.onclick=()=>openChat(c);
-      L.append(b);
+    const p=el('div','','chat row');
+    p.append(el('span',(me.name[0]||'?').toUpperCase(),'av'),el('b',me.name));
+    L.append(numberCard(),p,btn('👥 Invite friends','row',invite));
+    if(auth.currentUser.isAnonymous)L.append(btn('🔐 Set recovery password','row',()=>recovery(false)));
+    else L.append(el('div','✅ Recovery password is set','row'));
+    if('Notification' in window){
+      const on=Notification.permission;
+      L.append(btn('🔔 Notifications: '+(on==='granted'?'On':on==='denied'?'Blocked in browser settings':'Tap to turn on'),'row',async()=>{await Notification.requestPermission();render()}));
     }
+    L.append(el('div','🔒 Only you and your friend can see a chat in X. Chats are not end-to-end encrypted, and the X owner can access them.','row'));
     return;
   }
   L.append(el('b',peer.name+' ('+peer.number+')'));
@@ -112,12 +154,15 @@ function render(){
   }
   L.scrollTop=L.scrollHeight;
 }
+$('search').oninput=render;
+$('fab').onclick=()=>{adding=true;status('');$('text').value='';render();$('text').focus()};
+for(const n of $('nav').children)n.onclick=()=>{tab=n.dataset.tab;status('');render()};
 const mail=n=>n+'@xmessenger-f43e6.firebaseapp.com';
 function recovery(login){
   logging=login;status('');
   $('recTitle').textContent=login?'Get your number back':'Set a password for '+me.number+'. Write it down: it can’t be reset.';
   $('recNum').hidden=!login;$('recPw').value='';
-  $('list').hidden=$('f').hidden=true;$('rec').hidden=false;$('rec').style.display='';
+  $('list').hidden=$('f').hidden=$('nav').hidden=$('fab').hidden=$('search').hidden=true;$('rec').hidden=false;$('rec').style.display='';
   $('rec').style.display='flex';
 }
 function closeRec(){$('rec').style.display='';$('rec').hidden=true;$('list').hidden=false;render()}
@@ -138,12 +183,12 @@ $('rec').onsubmit=async e=>{
   $('recGo').disabled=false;
 };
 function openChat(p){
-  peer=p;messages=[];stop&&stop();
+  peer=p;adding=false;$('text').value='';messages=[];stop&&stop();
   stop=onSnapshot(query(collection(db,'chats',chatId(p.uid),'messages'),orderBy('at'),limitToLast(200)),
     s=>{messages=s.docs.map(d=>d.data());render()},()=>status('Couldn’t load messages'));
   render();
 }
-$('back').onclick=()=>{stop&&stop();peer=null;render()};
+$('back').onclick=()=>{stop&&stop();peer=null;adding=false;$('text').value='';status('');render()};
 
 async function register(name){
   const number=String(crypto.getRandomValues(new Uint32Array(1))[0]%9000000000+1000000000);
