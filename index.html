@@ -167,7 +167,6 @@ function render(){
       const on=Notification.permission;
       L.append(btn('🔔 Notifications: '+(on==='granted'?'On':on==='denied'?'Blocked in browser settings':'Tap to turn on'),'row',async()=>{await Notification.requestPermission();render()}));
     }
-    L.append(el('div','🔒 Only you and your friend can see a chat in X. Chats are not end-to-end encrypted, and the X owner can access them.','row'));
     return;
   }
   L.append(el('b',peer.name+' ('+peer.number+')'));
