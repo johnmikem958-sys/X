@@ -45,6 +45,10 @@ button{background:var(--me);color:#000;font-weight:600}
 #nav button{flex:1;background:none;color:var(--dim)}
 #nav button.on{background:var(--card);color:var(--me)}
 [hidden]{display:none!important}
+.av img{width:100%;height:100%;border-radius:inherit;object-fit:cover}
+.av.big{width:96px;height:96px;border-radius:30px;font-size:40px;align-self:center}
+textarea{font:inherit;border:0;border-radius:18px;padding:12px 16px;background:var(--card);color:var(--ink);resize:none}
+.danger{color:#ff5a5f}
 </style>
 </head>
 <body>
@@ -55,17 +59,25 @@ button{background:var(--me);color:#000;font-weight:600}
 <input id="search" placeholder="🔍 Search chats" hidden style="flex:none">
 <form id="f" hidden><button type="button" id="photo" aria-label="Send photo" hidden>📷</button><input type="file" id="file" accept="image/*" hidden><input id="text" autocomplete="off"><button>Send</button></form>
 <nav id="nav" hidden><button data-tab="chats">💬 Chats</button><button data-tab="settings">⚙️ Settings</button></nav>
+<form id="edit" hidden style="flex-direction:column;align-items:stretch">
+<b>Edit profile</b>
+<input id="eName" maxlength="30" placeholder="Name" style="flex:none">
+<textarea id="eBio" maxlength="128" rows="3" placeholder="Bio (optional)"></textarea>
+<button id="eSave">Save</button><button type="button" id="eCancel" class="chat">Cancel</button>
+</form>
+<input type="file" id="pfp" accept="image/*" hidden>
 <form id="rec" hidden style="flex-direction:column;align-items:stretch">
 <b id="recTitle"></b>
 <input id="recNum" inputmode="numeric" placeholder="Your X number" style="flex:none">
+<input id="recOld" type="password" placeholder="Old password" style="flex:none" hidden>
 <input id="recPw" type="password" placeholder="Password (8 or more characters)" style="flex:none">
 <button id="recGo">Save</button><button type="button" id="recCancel" class="chat">Cancel</button>
 </form>
 </main>
 <script type="module">
 import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
-import {getAuth,signInAnonymously,signInWithEmailAndPassword,EmailAuthProvider,linkWithCredential} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
-import {getFirestore,doc,getDoc,collection,query,where,orderBy,limitToLast,onSnapshot,writeBatch,serverTimestamp} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import {getAuth,signInAnonymously,signInWithEmailAndPassword,signOut,reauthenticateWithCredential,updatePassword,EmailAuthProvider,linkWithCredential} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import {getFirestore,doc,getDoc,updateDoc,collection,query,where,orderBy,limitToLast,onSnapshot,writeBatch,serverTimestamp} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
 const firebaseConfig = {
   apiKey: "AIzaSyABsGSqhpDv-OrXzGbMUpwwIc7EmR2XGNU",
@@ -106,36 +118,50 @@ function chatRows(){
     const b=btn('','chat',()=>openChat(c)),mid=el('span','');
     mid.append(el('b',c.name),el('br',''),el('small',c.last));
     const d=new Date(c.at),today=d.toDateString()===new Date().toDateString();
-    b.append(el('span',(c.name[0]||'?').toUpperCase(),'av'),mid,el('small',today?d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):d.toLocaleDateString([], {day:'numeric',month:'short'})));
+    b.append(av(c),mid,el('small',today?d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):d.toLocaleDateString([], {day:'numeric',month:'short'})));
     return b;
   });
 }
 function render(){
-  if(!$('rec').hidden)return;
-  const L=$('list'),home=me&&!peer&&!adding;L.textContent='';
-  $('title').textContent=!me||peer?'X':adding?'New chat':tab==='chats'?'Chats':'Settings';
+  if(!$('rec').hidden||!$('edit').hidden)return;
+  const L=$('list'),home=me&&!peer&&!adding&&!prof;L.textContent='';
+  $('title').textContent=prof?'Profile':!me||peer?'X':adding?'New chat':tab==='chats'?'Chats':'Settings';
   $('nav').hidden=!home;
   $('search').hidden=$('fab').hidden=!(home&&tab==='chats');
   for(const n of $('nav').children)n.className=n.dataset.tab===tab?'on':'';
-  $('f').hidden=!!home;$('back').hidden=!(peer||adding);$('photo').hidden=!peer;
+  $('f').hidden=!!home||prof;$('back').hidden=!(peer||adding||prof);$('photo').hidden=!peer;
   $('text').placeholder=!me?'Choose a nickname':peer?'Message':'Friend’s X number';
   $('text').maxLength=!me?30:peer?1000:14;
   $('text').inputMode=adding&&!peer?'numeric':'text';
   $('f').lastElementChild.textContent=!me?'Register':peer?'Send':'Start chat';
   if(!me){
-    L.append(el('p','Register to get your X number.'),btn('I already have an X number','chat',()=>recovery(true)));return;
+    L.append(el('p','Register to get your X number.'),btn('I already have an X number','chat',()=>recovery('login')));return;
   }
   if(adding&&!peer){L.append(el('p','Enter your friend’s 10-digit X number.'));return}
+  if(prof){
+    const c=el('div','','card');
+    c.append(av(me,'big'),btn('📷 Change photo','row',()=>$('pfp').click()),el('b',me.name),el('span',me.number),el('small',me.bio||'No bio yet'));
+    L.append(c,btn('✏️ Edit name and bio','row',()=>{$('eName').value=me.name;$('eBio').value=me.bio||'';overlay('edit')}),btn('📤 Share my number','row',invite));
+    if(auth.currentUser.isAnonymous)L.append(btn('🔐 Set recovery password','row',()=>recovery('set')),el('small','Set a password before you can sign out.'));
+    else{
+      const out=btn('Sign out','row danger',async()=>{
+        if(out.dataset.sure){await signOut(auth);location.reload();return}
+        out.dataset.sure=1;out.textContent='Tap again to sign out. You need your number and password to return.';
+      });
+      L.append(btn('🔑 Change password','row',()=>recovery('change')),out);
+    }
+    return;
+  }
   if(!peer){
     if(tab==='chats'){
       L.append(...chatRows());
       if(!chats.length)L.append(numberCard(),el('p','Share your number, or tap + to start a chat.'));
       return;
     }
-    const p=el('div','','chat row');
-    p.append(el('span',(me.name[0]||'?').toUpperCase(),'av'),el('b',me.name));
+    const p=btn('','chat',()=>{prof=true;status('');render()});
+    p.append(av(me),el('span',me.name),el('small','Profile ›'));
     L.append(numberCard(),p,btn('👥 Invite friends','row',invite));
-    if(auth.currentUser.isAnonymous)L.append(btn('🔐 Set recovery password','row',()=>recovery(false)));
+    if(auth.currentUser.isAnonymous)L.append(btn('🔐 Set recovery password','row',()=>recovery('set')));
     else L.append(el('div','✅ Recovery password is set','row'));
     if('Notification' in window){
       const on=Notification.permission;
@@ -158,29 +184,67 @@ $('search').oninput=render;
 $('fab').onclick=()=>{adding=true;status('');$('text').value='';render();$('text').focus()};
 for(const n of $('nav').children)n.onclick=()=>{tab=n.dataset.tab;status('');render()};
 const mail=n=>n+'@xmessenger-f43e6.firebaseapp.com';
-function recovery(login){
-  logging=login;status('');
-  $('recTitle').textContent=login?'Get your number back':'Set a password for '+me.number+'. Write it down: it can’t be reset.';
-  $('recNum').hidden=!login;$('recPw').value='';
-  $('list').hidden=$('f').hidden=$('nav').hidden=$('fab').hidden=$('search').hidden=true;$('rec').hidden=false;$('rec').style.display='';
-  $('rec').style.display='flex';
+let prof=false;
+function av(p,cls){
+  const a=el('span',(p.name[0]||'?').toUpperCase(),'av'+(cls?' '+cls:''));
+  if(typeof p.photo==='string'&&p.photo.startsWith('data:image/')){const i=new Image();i.alt='';i.src=p.photo;a.textContent='';a.append(i)}
+  return a;
 }
-function closeRec(){$('rec').style.display='';$('rec').hidden=true;$('list').hidden=false;render()}
-$('recCancel').onclick=closeRec;
+function overlay(id){
+  status('');
+  for(const k of ['list','f','nav','fab','search','back'])$(k).hidden=true;
+  $(id).hidden=false;
+}
+function closeForms(){$('rec').hidden=$('edit').hidden=true;$('list').hidden=false;render()}
+function recovery(mode){
+  logging=mode;overlay('rec');
+  $('recTitle').textContent=mode==='login'?'Get your number back':mode==='change'?'Change your password':'Set a password for '+me.number+'. Write it down: it can’t be reset.';
+  $('recNum').hidden=mode!=='login';$('recOld').hidden=mode!=='change';
+  $('recPw').value=$('recOld').value='';
+}
+$('recCancel').onclick=$('eCancel').onclick=closeForms;
 $('rec').onsubmit=async e=>{
   e.preventDefault();
-  const pw=$('recPw').value,n=logging?$('recNum').value.replace(/\D/g,''):me.number;
+  const pw=$('recPw').value,n=logging==='login'?$('recNum').value.replace(/\D/g,''):me.number;
   if(n.length!==10){status('Enter your 10-digit number');return}
   if(pw.length<8){status('Use 8 or more characters');return}
   $('recGo').disabled=true;
   try{
-    if(logging){await signInWithEmailAndPassword(auth,mail(n),pw);location.reload();return}
-    await linkWithCredential(auth.currentUser,EmailAuthProvider.credential(mail(n),pw));
-    closeRec();status('Password saved');
+    if(logging==='login'){await signInWithEmailAndPassword(auth,mail(n),pw);location.reload();return}
+    if(logging==='change'){
+      await reauthenticateWithCredential(auth.currentUser,EmailAuthProvider.credential(mail(n),$('recOld').value));
+      await updatePassword(auth.currentUser,pw);
+    }else await linkWithCredential(auth.currentUser,EmailAuthProvider.credential(mail(n),pw));
+    closeForms();status('Password saved');
   }catch(err){
     status(err.code==='auth/invalid-credential'?'Wrong number or password':'Failed: '+(err.code||err.message));
   }
   $('recGo').disabled=false;
+};
+async function saveProfile(change){
+  await updateDoc(doc(db,'profiles',uid),change);
+  Object.assign(me,change);
+}
+$('edit').onsubmit=async e=>{
+  e.preventDefault();
+  const name=$('eName').value.trim();
+  if(!name){status('Enter a name');return}
+  try{await saveProfile({name,bio:$('eBio').value.trim()});closeForms();status('Saved')}
+  catch(err){status('Not saved: '+(err.code||err.message))}
+};
+$('pfp').onchange=async()=>{
+  const f=$('pfp').files[0];$('pfp').value='';
+  if(!f)return;
+  status('Saving photo…');
+  try{
+    const pic=new Image();pic.src=URL.createObjectURL(f);await pic.decode();
+    const side=Math.min(pic.width,pic.height),c=document.createElement('canvas');
+    c.width=c.height=256;
+    c.getContext('2d').drawImage(pic,(pic.width-side)/2,(pic.height-side)/2,side,side,0,0,256,256);
+    URL.revokeObjectURL(pic.src);
+    await saveProfile({photo:c.toDataURL('image/jpeg',.7)});
+    status('Photo saved');render();
+  }catch(err){status('Photo not saved: '+(err.code||err.message))}
 };
 function openChat(p){
   peer=p;adding=false;$('text').value='';messages=[];stop&&stop();
@@ -188,7 +252,7 @@ function openChat(p){
     s=>{messages=s.docs.map(d=>d.data());render()},()=>status('Couldn’t load messages'));
   render();
 }
-$('back').onclick=()=>{stop&&stop();peer=null;adding=false;$('text').value='';status('');render()};
+$('back').onclick=()=>{stop&&stop();peer=null;adding=false;prof=false;$('text').value='';status('');render()};
 
 async function register(name){
   const number=String(crypto.getRandomValues(new Uint32Array(1))[0]%9000000000+1000000000);
